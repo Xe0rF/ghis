@@ -40,10 +40,16 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// 显示当前仓库和有效身份
+    #[command(
+        after_help = "--json 输出身份预览（author、committer、forge）；Agent 身份字段见 `ghis context`。"
+    )]
     Status(StatusArgs),
     /// 输出供 prompt 和 direnv 使用的最小、无凭据解析状态
     Prompt(PromptArgs),
     /// 输出供 coding agent 使用的最小、脱敏仓库身份上下文
+    #[command(
+        after_help = "默认 JSON 字段：repository、selection、identity、contract。读取 Profile 用 selection.profile，账号用 identity.login。"
+    )]
     Context(ContextArgs),
     /// 从 gh CLI 发现已有账号
     Discover(JsonArgs),
@@ -806,12 +812,17 @@ fn agent_command(
         AgentCommand::Hook {
             target: AgentTarget::Claude,
         } => {
-            let cwd = std::env::current_dir()?;
-            let context = AgentContext::from_app(&context(path, explicit, &cwd)?);
-            let output = ghis::agent::claude::handle_hook(&context, io::stdin())
+            let hook = ghis::agent::claude::read_hook_input(io::stdin())
                 .map_err(|error| app::AppError::Message(error.to_string()))?;
-            ghis::agent::claude::write_hook_output(&output, io::stdout())
-                .map_err(|error| app::AppError::Message(error.to_string()))?;
+            let cwd = working_directory(hook.cwd.clone())?;
+            let (paths, config) = load_config(path)?;
+            let ctx = AppContext::from_config_for_prompt(paths, config, cwd, explicit)?;
+            hook.run(
+                &AgentContext::from_app(&ctx),
+                &ctx.paths.cache_dir,
+                io::stdout(),
+            )
+            .map_err(|error| app::AppError::Message(error.to_string()))?;
             Ok(0)
         }
         AgentCommand::Hook {
@@ -3582,10 +3593,18 @@ fn teardown(path: Option<&Path>, args: TeardownArgs) -> app::Result<i32> {
 }
 
 fn purge_targets(paths: &ConfigPaths) -> Vec<PathBuf> {
+    let hook_cache = paths
+        .cache_dir
+        .join(ghis::agent::claude::HOOK_CACHE_FILENAME);
     vec![
         paths.config_file.clone(),
         config_lock_path(&paths.config_file),
         paths.cache_dir.join(github::DISCOVERY_CACHE_FILENAME),
+        config_lock_path(&hook_cache),
+        hook_cache,
+        paths
+            .cache_dir
+            .join(ghis::agent::claude::HOOK_CACHE_INVALID),
         paths.repositories_file.clone(),
         config_lock_path(&paths.repositories_file),
         paths.log_file.clone(),

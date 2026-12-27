@@ -133,6 +133,14 @@ ghis doctor
 
 按步骤排查见 [Wiki：故障排查](https://github.com/Xe0rF/ghis/wiki/Troubleshooting)。远程开发和 `forwarded-agent` 见 [Wiki：远程开发与 SSH Agent 转发](https://github.com/Xe0rF/ghis/wiki/Remote-Development-and-Agent-Forwarding)。
 
+## Agent 身份上下文
+
+`ghis context` 默认输出 JSON。读取当前 Profile 用 `selection.profile`，账号用 `identity.login`，仓库用 `repository.owner` 和 `repository.name`。要预览 Git 作者和提交者，请看 `ghis status --json` 的 `author` 和 `committer`。
+
+Claude Code Hook 在会话启动、恢复、压缩后和子 Agent 启动时注入完整上下文。每次提交提示时，ghis 仍按当前工作目录解析身份；若结果与本会话上次一致，就不再输出。缺少会话 ID 或缓存不可用时仍会注入。
+
+当前配置的缓存目录下有一个 `claude-context.json` 文件，最多记录 256 个会话。文件只保存会话 ID 和上下文各自的摘要，不保存提示词或身份原文。`ghis teardown --purge` 会清理该缓存。
+
 ## 按仓库 URL 选择 Profile（clone / ls-remote）
 
 `[[rules]]` 通常按仓库的 remote 解析。没有仓库时，`git clone <url>` 和 `git ls-remote <url>` 会改用命令里的 URL 作为解析上下文，因此下面的规则可以直接命中首次 clone：

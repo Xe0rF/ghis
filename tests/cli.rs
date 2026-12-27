@@ -2974,6 +2974,96 @@ fn agent_setup_claude_requires_confirmation_before_writing_settings() {
 }
 
 #[test]
+fn claude_hook_only_skips_unchanged_prompts_in_the_same_session() {
+    let temp = tempfile::tempdir().unwrap();
+    write_default_profile(&temp);
+    let hook = |event: &str, session: Option<&str>, cwd: &Path| {
+        let input = serde_json::json!({
+            "hook_event_name": event,
+            "session_id": session,
+            "cwd": cwd,
+            "prompt": "CANARY_PROMPT",
+        });
+        let output = isolated_ghis_command()
+            .envs(xdg_environment(&temp))
+            .env_remove("SSH_AUTH_SOCK")
+            .current_dir(temp.path())
+            .args(["agent", "hook", "claude"])
+            .write_stdin(input.to_string())
+            .assert()
+            .success();
+        let stdout = &output.get_output().stdout;
+        if stdout.is_empty() {
+            return None;
+        }
+        let response: ghis::agent::claude::HookOutput = serde_json::from_slice(stdout).unwrap();
+        assert_eq!(response.hook_specific_output.hook_event_name, event);
+        Some(response.hook_specific_output.additional_context)
+    };
+
+    let cwd = temp.path();
+    let session = Some("session-one");
+    let prompt = "UserPromptSubmit";
+    let initial = hook("SessionStart", session, cwd).unwrap();
+    assert!(initial.contains("alice@example.test"));
+    assert_eq!(hook(prompt, session, cwd), None);
+    assert_eq!(
+        hook(prompt, Some("session-two"), cwd).as_ref(),
+        Some(&initial)
+    );
+    assert_eq!(hook(prompt, session, cwd), None);
+    // 恢复、压缩后的 SessionStart 和每个子 Agent 都需要完整上下文。
+    assert_eq!(hook("SessionStart", session, cwd).as_ref(), Some(&initial));
+    let repo = cwd.join("repo");
+    isolated_git_command()
+        .envs(xdg_environment(&temp))
+        .args(["init", "-q"])
+        .arg(&repo)
+        .assert()
+        .success();
+    for _ in 0..2 {
+        assert!(
+            hook("SubagentStart", session, &repo)
+                .unwrap()
+                .contains("state=git")
+        );
+    }
+    assert_eq!(hook(prompt, session, cwd), None);
+    assert!(hook(prompt, session, &repo).unwrap().contains("state=git"));
+    assert_eq!(hook(prompt, session, &repo), None);
+    assert_eq!(hook(prompt, session, cwd).as_ref(), Some(&initial));
+
+    let cache = cwd
+        .join("cache/ghis")
+        .join(ghis::agent::claude::HOOK_CACHE_FILENAME);
+    let lock = fs::File::options()
+        .write(true)
+        .open(cache.with_extension("json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(hook(prompt, session, &repo).unwrap().contains("state=git"));
+    drop(lock);
+    assert_eq!(hook(prompt, session, cwd).as_ref(), Some(&initial));
+    assert_eq!(hook(prompt, session, cwd), None);
+
+    let config = cwd.join("config/ghis/config.toml");
+    let changed = fs::read_to_string(&config)
+        .unwrap()
+        .replace("alice@", "new@");
+    fs::write(config, changed).unwrap();
+    assert!(
+        hook(prompt, session, cwd)
+            .unwrap()
+            .contains("new@example.test")
+    );
+    assert_eq!(hook(prompt, session, cwd), None);
+    for id in [None, Some(""), Some("   ")] {
+        assert!(hook(prompt, id, cwd).is_some());
+        assert!(hook(prompt, id, cwd).is_some());
+    }
+}
+
+#[test]
 fn agent_setup_claude_passes_the_selected_config_to_the_hook() {
     let temp = tempfile::tempdir().expect("temporary directory");
     let config = temp.path().join("custom/identity.toml");
@@ -3238,6 +3328,13 @@ fn teardown_dry_run_preserves_state_and_purge_removes_only_ghis_owned_data() {
     configure(&mut agent);
     agent.assert().success();
 
+    let mut hook = isolated_ghis_command();
+    configure(&mut hook);
+    hook.args(["agent", "hook", "claude"])
+        .write_stdin(r#"{"hook_event_name":"SessionStart","session_id":"cleanup"}"#)
+        .assert()
+        .success();
+
     let mut project_agent = isolated_ghis_command();
     project_agent
         .args([
@@ -3261,6 +3358,9 @@ fn teardown_dry_run_preserves_state_and_purge_removes_only_ghis_owned_data() {
     let settings = home.join(".claude/settings.json");
     let project_settings = repository.join(".claude/settings.local.json");
     let cache_directory = environment[2].1.join("ghis");
+    let hook_cache = cache_directory.join(ghis::agent::claude::HOOK_CACHE_FILENAME);
+    assert!(hook_cache.is_file());
+    fs::File::create_new(cache_directory.join(ghis::agent::claude::HOOK_CACHE_INVALID)).unwrap();
     let state_directory = environment[3].1.join("ghis");
     assert!(config.is_file());
     assert!(fragment.is_file());
@@ -3293,6 +3393,10 @@ fn teardown_dry_run_preserves_state_and_purge_removes_only_ghis_owned_data() {
         "export KEEP_ME=1\n"
     );
     assert!(config.is_file(), "default teardown must preserve config");
+    assert!(
+        hook_cache.is_file(),
+        "default teardown must preserve the cache"
+    );
     assert!(
         fragment.is_file(),
         "default teardown must preserve fragments"

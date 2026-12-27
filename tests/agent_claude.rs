@@ -39,6 +39,58 @@ fn hook_is_structured_and_does_not_echo_prompt() {
 }
 
 #[test]
+fn hook_retries_after_failed_output_and_never_caches_plaintext() {
+    let temp = tempdir().unwrap();
+    let input = br#"{"hook_event_name":"UserPromptSubmit","session_id":"private-session","prompt":"private-prompt"}"#;
+    let hook = claude::read_hook_input(&input[..]).unwrap();
+    assert!(hook.run(&Provider, temp.path(), &mut [0u8; 1][..]).is_err());
+    let mut sent = Vec::new();
+    hook.run(&Provider, temp.path(), &mut sent).unwrap();
+    assert!(!sent.is_empty());
+    let mut repeated = Vec::new();
+    hook.run(&Provider, temp.path(), &mut repeated).unwrap();
+    assert!(repeated.is_empty());
+
+    let path = temp.path().join(claude::HOOK_CACHE_FILENAME);
+    let cache = fs::read_to_string(&path).unwrap();
+    for private in ["private-session", "private-prompt", "example", "work"] {
+        assert!(!cache.contains(private));
+    }
+    let child = br#"{"hook_event_name":"UserPromptSubmit","session_id":"private-session","agent_id":"child"}"#;
+    let mut child_output = Vec::new();
+    claude::read_hook_input(&child[..])
+        .unwrap()
+        .run(&Provider, temp.path(), &mut child_output)
+        .unwrap();
+    assert_eq!(child_output, sent);
+    assert_eq!(fs::read_to_string(&path).unwrap(), cache);
+}
+
+#[test]
+fn hook_still_injects_when_the_cache_is_corrupt_busy_or_unavailable() {
+    let temp = tempdir().unwrap();
+    let input = br#"{"hook_event_name":"UserPromptSubmit","session_id":"test"}"#;
+    let hook = claude::read_hook_input(&input[..]).unwrap();
+    let injects = |directory: &Path| {
+        let mut output = Vec::new();
+        hook.run(&Provider, directory, &mut output).unwrap();
+        !output.is_empty()
+    };
+    let path = temp.path().join(claude::HOOK_CACHE_FILENAME);
+    fs::write(&path, "invalid JSON").unwrap();
+    assert!(injects(temp.path()));
+    assert!(!injects(temp.path()));
+    assert!(injects(&path));
+
+    let lock = fs::File::options()
+        .write(true)
+        .open(path.with_extension("json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(injects(temp.path()));
+}
+
+#[test]
 fn launcher_injects_context_without_hook_and_preserves_existing_argv() {
     let spec = claude::run_spec(
         &Provider,
