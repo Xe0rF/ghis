@@ -676,6 +676,11 @@ fn operation_positionals(arguments: &[String], operation: &str) -> Option<Vec<St
     let start = arguments
         .iter()
         .position(|argument| argument == operation)?;
+    if operation == "ls-remote" {
+        // 没有指定仓库时仍要走默认 remote；未知选项则不能猜测目标。
+        return repository_arguments(operation, &arguments[start + 1..])
+            .map(|(positionals, _)| positionals);
+    }
     let mut result = Vec::new();
     let mut index = start + 1;
     let mut positional_only = false;
@@ -815,6 +820,15 @@ enum OptionArity {
 /// bundled short flags make the operand uncertain (`None`) instead of guessing,
 /// because the result decides which identity the operation runs as.
 pub fn repository_operand(operation: &str, arguments: &[String]) -> Option<RepositoryOperand> {
+    let (positionals, config) = repository_arguments(operation, arguments)?;
+    let url = positionals.into_iter().next()?;
+    Some(RepositoryOperand { url, config })
+}
+
+fn repository_arguments(
+    operation: &str,
+    arguments: &[String],
+) -> Option<(Vec<String>, Vec<String>)> {
     let arity = match operation {
         "clone" => clone_option_arity,
         "ls-remote" => ls_remote_option_arity,
@@ -909,14 +923,13 @@ pub fn repository_operand(operation: &str, arguments: &[String]) -> Option<Repos
         }
         index += 1;
     }
-    let url = positionals.first()?.clone();
-    if url.starts_with('-') {
+    if positionals.first().is_some_and(|url| url.starts_with('-')) {
         return None;
     }
     if operation == "clone" && positionals.len() > 2 {
         return None;
     }
-    Some(RepositoryOperand { url, config })
+    Some((positionals, config))
 }
 
 fn clone_option_arity(name: &str) -> Option<OptionArity> {
@@ -957,9 +970,8 @@ fn ls_remote_option_arity(name: &str) -> Option<OptionArity> {
         "o" => OptionArity::Value,
         "upload-pack" | "exec" | "sort" | "server-option" => OptionArity::Value,
         "q" | "t" | "b" | "h" => OptionArity::Flag,
-        "quiet" | "tags" | "branches" | "heads" | "refs" | "get-url" | "symref" | "exit-code" => {
-            OptionArity::Flag
-        }
+        "quiet" | "tags" | "branches" | "heads" | "refs" | "get-url" | "symref" | "exit-code"
+        | "show-object-format" => OptionArity::Flag,
         _ => return None,
     })
 }

@@ -256,6 +256,83 @@ fn clone_inside_an_unbound_repository_does_not_auto_bind_it() {
 }
 
 #[test]
+fn ls_remote_options_select_the_actual_transport_inside_a_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    write_config(&temp, CONFIG);
+    let bin = fake_git_bin(&temp);
+    let repo = temp.path().join("work");
+    init_repository(&repo, "https://github.com/alice/tool.git");
+    assert!(
+        git(
+            &repo,
+            &["remote", "add", "backup", "git@github.com:alice/tool.git"]
+        )
+        .status
+        .success()
+    );
+
+    let run = |args: &[&str]| {
+        ghis(&temp, &bin)
+            .current_dir(&repo)
+            .env_remove("SSH_AUTH_SOCK")
+            .args(["git", "--", "ls-remote"])
+            .args(args)
+            .assert()
+            .success()
+    };
+    let uncertain = "无法确定 Git 实际 SSH remote";
+    let ssh = "SSH remote 由系统 SSH 配置管理";
+    for args in [
+        &["--heads", "origin", "refs/heads/topic"][..],
+        &["--branches", "--refs", "--exit-code", "origin"],
+        &[
+            "--symref", "--sort", "refname", "-ooption", "--", "origin", "HEAD",
+        ],
+        &["--tags", "--refs"],
+    ] {
+        run(args).stderr(predicate::str::contains("SSH remote").not());
+    }
+    run(&["--heads", "--sort=refname", "backup", "refs/heads/*"])
+        .stderr(predicate::str::contains(ssh));
+    for args in [
+        &["--unknown-option", "origin"][..],
+        &["--sort"],
+        &["--heads=yes", "origin"],
+    ] {
+        run(args).stderr(predicate::str::contains(uncertain));
+    }
+}
+
+#[test]
+fn strict_ssh_policy_allows_only_known_https_ls_remote_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    write_config(
+        &temp,
+        &CONFIG.replace("[behavior]", "[behavior]\nssh_unmanaged = \"fail\""),
+    );
+    let bin = fake_git_bin(&temp);
+    let repo = temp.path().join("work");
+    init_repository(&repo, "https://github.com/alice/tool.git");
+    let run = |option: &str, target: &str| {
+        ghis(&temp, &bin)
+            .current_dir(&repo)
+            .env_remove("SSH_AUTH_SOCK")
+            .args(["git", "--", "ls-remote", option, target])
+            .assert()
+    };
+    run("--heads", "origin").success();
+    let before = trace(&temp);
+    assert!(before.contains("ls-remote --heads origin"));
+    run("--heads", "git@github.com:alice/tool.git")
+        .failure()
+        .stderr(predicate::str::contains("已阻止 SSH 操作"));
+    run("--unknown-option", "origin")
+        .failure()
+        .stderr(predicate::str::contains("已阻止 SSH 操作"));
+    assert_eq!(trace(&temp), before);
+}
+
+#[test]
 fn ls_remote_uses_the_url_only_outside_a_repository() {
     let temp = tempfile::tempdir().expect("temporary directory");
     write_config(&temp, CONFIG);
