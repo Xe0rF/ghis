@@ -2357,7 +2357,7 @@ fn parse_gh_argument_view(args: &[String]) -> Result<GhArgumentView<'_>> {
                 } else if gh_strict_option_spec(command, subcommand)
                     && !gh_long_option_is_boolean(command, subcommand, name)
                 {
-                    return Err(unknown_gh_option(argument));
+                    return Err(unknown_inline_gh_option(argument));
                 }
                 index += 1;
                 continue;
@@ -2452,7 +2452,13 @@ fn require_nonempty_gh_option(option: &str, value: &str) -> Result<()> {
 
 fn unknown_gh_option(option: &str) -> AppError {
     AppError::Message(format!(
-        "无法安全判断 gh 选项 `{option}` 是否带参数；为防止把内容误认成仓库目标，已在取 token 前停止"
+        "无法识别 gh 选项 `{option}`，无法安全判断它是否带参数；为避免把参数内容误认成仓库目标，已在取 token 前停止"
+    ))
+}
+
+fn unknown_inline_gh_option(argument: &str) -> AppError {
+    AppError::Message(format!(
+        "无法识别 gh 选项 `{argument}`；为避免误判仓库目标，已在取 token 前停止"
     ))
 }
 
@@ -5043,6 +5049,28 @@ mod tests {
             "http.https://gitlab.example/.extraheader",
             "github.com"
         ));
+    }
+
+    #[test]
+    fn gh_unknown_options_stop_with_an_actionable_message() {
+        let inline = vec![
+            "repo".into(),
+            "clone".into(),
+            "acme/project".into(),
+            "--depth=1".into(),
+        ];
+        let error = parse_gh_argument_view(&inline)
+            .expect_err("unknown inline option must stop")
+            .to_string();
+        assert!(error.contains("无法识别 gh 选项 `--depth=1`"), "{error}");
+        assert!(!error.contains("是否带参数"), "{error}");
+
+        let separate = vec!["pr".into(), "view".into(), "--bogus".into()];
+        let error = parse_gh_argument_view(&separate)
+            .expect_err("unknown option must stop")
+            .to_string();
+        assert!(error.contains("无法识别 gh 选项 `--bogus`"), "{error}");
+        assert!(error.contains("是否带参数"), "{error}");
     }
 
     #[test]
